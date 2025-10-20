@@ -1,0 +1,14 @@
+{
+  "name": "devops-stage1",
+  "version": "1.0.0",
+  "description": "Simple DevOps Stage 1 Project with Node.js, Docker, and Nginx",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "author": "Agbaje Isaac Adekunle",
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
