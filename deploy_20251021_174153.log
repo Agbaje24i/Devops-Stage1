@@ -1,0 +1,11 @@
+🚀 Starting DevOps Stage 1 Deployment...
+Enter Git repository URL: Enter Personal Access Token (PAT): Enter branch name (default: main): Enter remote server SSH username: Enter remote server IP address: Enter SSH key path (full path to private key): Enter internal container port: Do you want to cleanup old deployment? (yes/no): 2025-10-21 17:48:21 - Repository exists. Pulling latest changes...
+Already on 'main'
+Your branch is up to date with 'origin/main'.
+From https://github.com/Agbaje24i/Devops-Stage1
+ * branch            main       -> FETCH_HEAD
+Already up to date.
+2025-10-21 17:48:22 - Checking SSH connectivity...
+Warning: Identity file devops-stage1-key.pem not accessible: No such file or directory.
+azureuser@74.235.67.132: Permission denied (publickey).
+❌ Error occurred at line 67

@@ -1,71 +1,141 @@
 #!/bin/bash
-# deploy.sh - Automated deployment script for DevOps Stage 1
-# Make sure this file is executable: chmod +x deploy.sh
+# DevOps Stage 1 Deployment Script
+# Author: Agbaje Isaac Adekunle
+# Usage: chmod +x deploy.sh && ./deploy.sh
 
-# --- Function to log messages ---
+# ------------------ ERROR HANDLING ------------------
+set -e
+trap 'echo "❌ Error occurred at line $LINENO"; exit 1' ERR
+
+# ------------------ LOGGING ------------------
+LOG_FILE="deploy_$(date +%Y%m%d_%H%M%S).log"
+exec > >(tee -i "$LOG_FILE") 2>&1
+echo "🚀 Starting DevOps Stage 1 Deployment..."
+
+# ------------------ FUNCTIONS ------------------
 log() {
     echo "$(date +"%Y-%m-%d %H:%M:%S") - $1"
 }
 
-# --- Step 1: Collect parameters from user ---
-read -p "Enter Git Repository URL: " GIT_REPO
+validate_input() {
+    if [[ -z "$1" ]]; then
+        echo "❌ $2 cannot be empty!"
+        exit 1
+    fi
+}
+
+# ------------------ USER INPUT ------------------
+read -p "Enter Git repository URL: " GIT_REPO
+validate_input "$GIT_REPO" "Git repository URL"
+
 read -p "Enter Personal Access Token (PAT): " PAT
+validate_input "$PAT" "Personal Access Token"
+
 read -p "Enter branch name (default: main): " BRANCH
 BRANCH=${BRANCH:-main}
-read -p "Enter remote server username: " SSH_USER
-read -p "Enter remote server IP: " SSH_IP
-read -p "Enter SSH key path: " SSH_KEY
-read -p "Enter application port: " APP_PORT
 
-log "Parameters collected."
+read -p "Enter remote server SSH username: " SSH_USER
+validate_input "$SSH_USER" "SSH Username"
 
-# --- Step 2: Clone the repository ---
-PROJECT_NAME=$(basename "$GIT_REPO" .git)
+read -p "Enter remote server IP address: " SSH_HOST
+validate_input "$SSH_HOST" "SSH Host"
 
-if [ -d "$PROJECT_NAME" ]; then
-    log "Project directory $PROJECT_NAME exists. Skipping clone..."
-    cd "."   # Stay in current folder
+read -p "Enter SSH key path (full path to private key): " SSH_KEY
+validate_input "$SSH_KEY" "SSH Key Path"
+
+read -p "Enter internal container port: " APP_PORT
+validate_input "$APP_PORT" "Application Port"
+
+read -p "Do you want to cleanup old deployment? (yes/no): " CLEANUP
+
+PROJECT_DIR="stage1-app"
+IMAGE_NAME="stage1-app"
+
+# ------------------ GIT OPERATIONS ------------------
+if [ -d "$PROJECT_DIR" ]; then
+    log "Repository exists. Pulling latest changes..."
+    git -C "$PROJECT_DIR" fetch
+    git -C "$PROJECT_DIR" checkout "$BRANCH"
+    git -C "$PROJECT_DIR" pull origin "$BRANCH"
 else
     log "Cloning repository $GIT_REPO..."
-    git clone -b "$BRANCH" "https://$PAT@${GIT_REPO#https://}" "$PROJECT_NAME"
-    cd "$PROJECT_NAME"
+    git clone -b "$BRANCH" "https://$PAT@${GIT_REPO#https://}" "$PROJECT_DIR"
 fi
 
-# --- Step 3: Verify Docker files ---
-if [ -f "Dockerfile" ]; then
-    log "Dockerfile found."
-elif [ -f "docker-compose.yml" ]; then
-    log "docker-compose.yml found."
-else
-    log "ERROR: No Dockerfile or docker-compose.yml found!"
-    exit 1
-fi
-# --- Step 4: Build Docker image locally ---
-log "Building Docker image..."
-IMAGE_NAME="devops-stage1-app"
-docker build -t $IMAGE_NAME .
+# ------------------ SSH CONNECTIVITY CHECK ------------------
+log "Checking SSH connectivity..."
+ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=5 "$SSH_USER@$SSH_HOST" "echo '✅ SSH connection successful'"
 
-# --- Step 5: Save and transfer Docker image to remote Azure VM ---
-log "Saving Docker image to tar file..."
-docker save -o ${IMAGE_NAME}.tar $IMAGE_NAME
-
-log "Copying Docker image to remote Azure VM..."
-scp -i "$SSH_KEY" ${IMAGE_NAME}.tar ${SSH_USER}@${SSH_IP}:/home/${SSH_USER}/
-
-# --- Step 6: Deploy on Azure VM ---
-log "Deploying container on Azure VM..."
-ssh -i "$SSH_KEY" ${SSH_USER}@${SSH_IP} <<EOF
-    echo "Loading Docker image..."
-    docker load -i ${IMAGE_NAME}.tar
-
-    echo "Stopping and removing any existing container..."
-    docker stop ${IMAGE_NAME} || true
-    docker rm ${IMAGE_NAME} || true
-
-    echo "Starting new container..."
-    docker run -d -p ${APP_PORT}:3000 --name ${IMAGE_NAME} ${IMAGE_NAME}
-
-    echo "Deployment successful! Application is running on port ${APP_PORT}"
+# ------------------ SERVER PREPARATION ------------------
+log "Preparing remote server..."
+ssh -i "$SSH_KEY" "$SSH_USER@$SSH_HOST" << EOF
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y docker.io docker-compose nginx
+sudo usermod -aG docker $SSH_USER || true
+sudo systemctl enable docker
+sudo systemctl start docker
+sudo systemctl enable nginx
+sudo systemctl start nginx
 EOF
 
-log "Deployment completed successfully!"
+# ------------------ FILE TRANSFER ------------------
+log "Transferring project files..."
+scp -i "$SSH_KEY" -r "$PROJECT_DIR" "$SSH_USER@$SSH_HOST:~/"
+
+# ------------------ DOCKER DEPLOYMENT ------------------
+log "Deploying Docker container..."
+ssh -i "$SSH_KEY" "$SSH_USER@$SSH_HOST" << EOF
+cd ~/$PROJECT_DIR
+
+# Cleanup old container if requested
+if [[ "$CLEANUP" == "yes" ]]; then
+    docker stop $IMAGE_NAME || true
+    docker rm $IMAGE_NAME || true
+    log "Old container removed."
+fi
+
+# Remove any existing container
+docker stop $IMAGE_NAME || true
+docker rm $IMAGE_NAME || true
+
+# Build and run new container
+docker build -t $IMAGE_NAME .
+docker run -d --name $IMAGE_NAME -p $APP_PORT:$APP_PORT $IMAGE_NAME
+EOF
+
+# ------------------ NGINX CONFIGURATION ------------------
+log "Configuring Nginx reverse proxy..."
+ssh -i "$SSH_KEY" "$SSH_USER@$SSH_HOST" << EOF
+sudo tee /etc/nginx/sites-available/$IMAGE_NAME << 'NGINX_CONF'
+server {
+    listen 80;
+    server_name _;
+
+    location / {
+        proxy_pass http://localhost:$APP_PORT;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+    }
+}
+NGINX_CONF
+
+sudo ln -sf /etc/nginx/sites-available/$IMAGE_NAME /etc/nginx/sites-enabled/
+sudo nginx -t
+sudo systemctl reload nginx
+EOF
+
+# ------------------ VALIDATION ------------------
+log "Validating deployment..."
+ssh -i "$SSH_KEY" "$SSH_USER@$SSH_HOST" << EOF
+echo "Checking Docker service..."
+systemctl is-active docker
+
+echo "Checking container..."
+docker ps | grep $IMAGE_NAME
+
+echo "Testing application endpoint..."
+curl -I http://localhost
+EOF
+
+log "✅ Deployment completed successfully!"
+log "Logs saved to $LOG_FILE"
